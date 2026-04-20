@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>⭐ Звёздный защитник | Космическая аркада</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+        }
+
+        body {
+            min-height: 100vh;
+            background: linear-gradient(145deg, #03030f 0%, #0a0a2a 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Courier New', 'Orbitron', 'Monaco', monospace;
+            touch-action: manipulation;
+        }
+
+        .game-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+        }
+
+        canvas {
+            display: block;
+            box-shadow: 0 0 0 3px #3a6ea5, 0 0 0 6px #0a1a2f, 0 20px 35px rgba(0,0,0,0.5);
+            border-radius: 12px;
+            cursor: none;
+            background-color: #010118;
+        }
+
+        .info-panel {
+            margin-top: 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 40px;
+            background: rgba(0, 0, 0, 0.65);
+            backdrop-filter: blur(8px);
+            padding: 12px 28px;
+            border-radius: 60px;
+            border: 1px solid #2f6eb3;
+            width: 100%;
+            max-width: 800px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+
+        .score-box, .health-box, .restart-btn {
+            font-family: 'Orbitron', monospace;
+            font-weight: bold;
+            font-size: 1.5rem;
+            letter-spacing: 2px;
+        }
+
+        .score-box {
+            color: #b9f2ff;
+            text-shadow: 0 0 5px #00ccff;
+        }
+
+        .health-box {
+            color: #ffaa77;
+            text-shadow: 0 0 4px #ff6633;
+        }
+
+        .restart-btn {
+            background: #1e2f4b;
+            border: none;
+            padding: 6px 20px;
+            border-radius: 50px;
+            font-size: 1.1rem;
+            font-weight: bold;
+            color: white;
+            cursor: pointer;
+            transition: 0.2s;
+            font-family: 'Courier New', monospace;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+        }
+
+        .restart-btn:hover {
+            background: #3c6190;
+            transform: scale(1.02);
+            box-shadow: 0 0 12px #3f8eff;
+        }
+
+        .controls {
+            margin-top: 16px;
+            font-size: 0.8rem;
+            background: rgba(0,0,0,0.5);
+            padding: 8px 18px;
+            border-radius: 40px;
+            color: #9bbce0;
+            text-align: center;
+        }
+
+        @media (max-width: 700px) {
+            .score-box, .health-box { font-size: 1.2rem; }
+            .info-panel { gap: 20px; padding: 10px 18px; }
+        }
+    </style>
+</head>
+<body>
+<div>
+    <div class="game-container">
+        <canvas id="gameCanvas" width="900" height="600"></canvas>
+        <div class="info-panel">
+            <div class="score-box">💥 СЧЁТ: <span id="scoreValue">0</span></div>
+            <div class="health-box">🛡️ ЖИЗНИ: <span id="healthValue">3</span></div>
+            <button class="restart-btn" id="restartButton">🚀 НОВАЯ ИГРА</button>
+        </div>
+        <div class="controls">
+            🖱️ МЫШЬ: движение корабля | 🔫 ЛКМ / клик — стрельба | 📱 на тачскрине: касание = стрельба, движение пальцем = перемещение
+        </div>
+    </div>
+</div>
+
+<script>
+    (function(){
+        // -------- CANVAS --------
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Размеры
+        const CW = 900;
+        const CH = 600;
+        canvas.width = CW;
+        canvas.height = CH;
+
+        // -------- Игровые параметры --------
+        let score = 0;
+        let lives = 3;
+        let gameRunning = true;
+        let invincibleFrames = 0;       // флаги неуязвимости после попадания (0.5 сек)
+        let animationId = null;
+
+        // Корабль
+        const PLAYER_WIDTH = 32;
+        const PLAYER_HEIGHT = 32;
+        let player = {
+            x: CW/2 - PLAYER_WIDTH/2,
+            y: CH - 65,
+            width: PLAYER_WIDTH,
+            height: PLAYER_HEIGHT,
+            radius: 16   // для коллизий
+        };
+
+        // Пули
+        let bullets = [];
+        const BULLET_WIDTH = 5;
+        const BULLET_HEIGHT = 14;
+        const BULLET_SPEED = -7;
+        let shootCooldown = 0;
+        const SHOOT_DELAY_FRAMES = 12;  // задержка между выстрелами (чем меньше, тем чаще)
+
+        // Враги (метеориты)
+        let enemies = [];
+        const ENEMY_BASE_RADIUS = 14;
+        const ENEMY_SPEED_Y = 2.8;
+        let enemySpawnCounter = 0;
+        let enemySpawnDelay = 28;       // начальная частота спавна (чем меньше, тем чаще)
+        
+        // Взрывы (эффект)
+        let explosions = [];
+
+        // -------- Helper: обновление UI --------
+        function updateUI() {
+            document.getElementById('scoreValue').innerText = score;
+            document.getElementById('healthValue').innerText = lives;
+        }
+
+        // -------- Перезапуск игры --------
+        function restartGame() {
+            gameRunning = true;
+            score = 0;
+            lives = 3;
+            invincibleFrames = 0;
+            bullets = [];
+            enemies = [];
+            explosions = [];
+            shootCooldown = 0;
+            enemySpawnCounter = 5;
+            // сброс позиции корабля
+            player.x = CW/2 - PLAYER_WIDTH/2;
+            player.y = CH - 65;
+            updateUI();
+        }
+
+        // -------- Создание врага --------
+        function spawnEnemy() {
+            const radius = ENEMY_BASE_RADIUS + Math.random() * 6 - 2; // 12..18
+            const x = Math.random() * (CW - radius*2) + radius;
+            enemies.push({
+                x: x,
+                y: -radius,
+                radius: radius,
+                width: radius*2,
+                height: radius*2,
+                speedY: ENEMY_SPEED_Y + Math.random() * 1.5
+            });
+        }
+
+        // -------- Создать взрыв --------
+        function addExplosion(x, y) {
+            explosions.push({ x: x, y: y, frames: 12 }); // 12 кадров анимации
+        }
+
+        // -------- Выстрел --------
+        function shoot() {
+            if (!gameRunning) return;
+            bullets.push({
+                x: player.x + PLAYER_WIDTH/2 - BULLET_WIDTH/2,
+                y: player.y - 8,
+                w: BULLET_WIDTH,
+                h: BULLET_HEIGHT
+            });
+        }
+
+        // -------- Обработка коллизий и логики --------
+        function updateGame() {
+            if (!gameRunning) return;
+
+            // 1) Понижение неуязвимости
+            if (invincibleFrames > 0) {
+                invincibleFrames--;
+            }
+
+            // 2) Кулдаун стрельбы
+            if (shootCooldown > 0) shootCooldown--;
+
+            // 3) Движение пуль
+            for (let i = 0; i < bullets.length; i++) {
+                bullets[i].y += BULLET_SPEED;
+                if (bullets[i].y + bullets[i].h < 0 || bullets[i].y > CH) {
+                    bullets.splice(i,1);
+                    i--;
+                }
+            }
+
+            // 4) Движение врагов + коллизия с кораблём
+            for (let i = 0; i < enemies.length; i++) {
+                const e = enemies[i];
+                e.y += e.speedY;
+                
+                // Проверка столкновения с кораблём (круг и круг)
+                const playerCenterX = player.x + PLAYER_WIDTH/2;
+                const playerCenterY = player.y + PLAYER_HEIGHT/2;
+                const enemyCenterX = e.x;
+                const enemyCenterY = e.y;
+                const dist = Math.hypot(playerCenterX - enemyCenterX, playerCenterY - enemyCenterY);
+                const collisionDist = player.radius + e.radius;
+                
+                if (dist < collisionDist && invincibleFrames === 0 && gameRunning) {
+                    // Урон по игроку
+                    lives--;
+                    updateUI();
+                    if (lives <= 0) {
+                        gameRunning = false;
+                        lives = 0;
+                        updateUI();
+                        return;  // игра остановлена
+                    }
+                    // Неуязвимость на 35 кадров (~0.6с при 60fps)
+                    invincibleFrames = 35;
+                    // Удаляем врага, который нанёс урон (взрыв)
+                    addExplosion(e.x, e.y);
+                    enemies.splice(i,1);
+                    i--;
+                    continue;
+                }
+                
+                // если враг ушёл за нижнюю границу — отнимаем жизнь (пропуск обороны)
+                if (e.y + e.radius > CH) {
+                    if (invincibleFrames === 0 && gameRunning) {
+                        lives--;
+                        updateUI();
+                        if (lives <= 0) {
+                            gameRunning = false;
+                            updateUI();
+                            return;
+                        }
+                        invincibleFrames = 35;
+                    }
+                    // в любом случае удаляем ушедшего врага
+                    enemies.splice(i,1);
+                    i--;
+                }
+            }
+
+            // 5) Коллизия пуль с врагами (уничтожение)
+            for (let i = 0; i < bullets.length; i++) {
+                const bullet = bullets[i];
+                const bulletRect = { x: bullet.x, y: bullet.y, w: bullet.w, h: bullet.h };
+                let hitIndex = -1;
+                
+                for (let j = 0; j < enemies.length; j++) {
+                    const e = enemies[j];
+                    // Приближённое столкновение круга и прямоугольника
+                    const circle = { x: e.x, y: e.y, radius: e.radius };
+                    const closestX = Math.max(bulletRect.x, Math.min(circle.x, bulletRect.x + bulletRect.w));
+                    const closestY = Math.max(bulletRect.y, Math.min(circle.y, bulletRect.y + bulletRect.h));
+                    const dx = closestX - circle.x;
+                    const dy = closestY - circle.y;
+                    if (dx * dx + dy * dy < circle.radius * circle.radius) {
+                        hitIndex = j;
+                        break;
+                    }
+                }
+                
+                if (hitIndex !== -1) {
+                    // Уничтожить врага и пулю, начислить очки
+                    const enemy = enemies[hitIndex];
+                    addExplosion(enemy.x, enemy.y);
+                    enemies.splice(hitIndex,1);
+                    bullets.splice(i,1);
+                    score += 10;
+                    updateUI();
+                    i--; // компенсируем splice
+                }
+            }
+
+            // 6) Спавн врагов (динамическая сложность: чем выше счёт, тем чаще враги)
+            let dynamicSpawnDelay = Math.max(18, 40 - Math.floor(score / 280));
+            dynamicSpawnDelay = Math.min(dynamicSpawnDelay, 45);
+            if (enemySpawnCounter <= 0) {
+                spawnEnemy();
+                // иногда спавним два за раз при большом счёте для сложности
+                if (score > 800 && Math.random() < 0.35) spawnEnemy();
+                enemySpawnCounter = dynamicSpawnDelay;
+            } else {
+                enemySpawnCounter--;
+            }
+            
+            // Дополнительно: ускорение врагов при высоком счёте (через модификацию speedY)
+            for(let e of enemies) {
+                let bonus = Math.min(2.2, Math.floor(score / 700) * 0.3);
+                e.speedY = ENEMY_SPEED_Y + (Math.random() * 1.2) + bonus;
+            }
+        }
+
+        // -------- Отрисовка всего (графика с космическим стилем) --------
+        function drawStars() {
+            for (let i = 0; i < 250; i++) {
+                if (i%2 === 0) continue; // лень, но лучше случайные
+            }
+            // статичные звёзды (мерцающие через random)
+            for (let i = 0; i < 400; i++) {
+                if (!window.starCache) {
+                    window.starCache = [];
+                    for(let s=0; s<400; s++){
+                        window.starCache.push({x: Math.random()*CW, y: Math.random()*CH, rad: 1+Math.random()*2, alpha: 0.5+Math.random()*0.5});
+                    }
+                }
+                let star = window.starCache[i];
+                ctx.beginPath();
+                ctx.arc(star.x, star.y, star.rad, 0, Math.PI*2);
+                ctx.fillStyle = `rgba(255, 240, 200, ${0.5+Math.sin(Date.now()*0.002 + i)*0.2})`;
+                ctx.fill();
+            }
+        }
+
+        function drawPlayer() {
+            // эффект мигания при неуязвимости (каждый 2 кадра)
+            let drawNormally = true;
+            if (invincibleFrames > 0 && (Math.floor(Date.now() / 50) % 3 === 0)) {
+                drawNormally = false;
+            }
+            if (!drawNormally && invincibleFrames > 0) {
+                ctx.globalAlpha = 0.6;
+            }
+            
+            // Рисуем космический корабль (стреловидный)
+            ctx.save();
+            ctx.shadowBlur = 12;
+            ctx.shadowColor = "#2ad4ff";
+            const px = player.x;
+            const py = player.y;
+            ctx.beginPath();
+            ctx.moveTo(px + PLAYER_WIDTH/2, py); // нос
+            ctx.lineTo(px + PLAYER_WIDTH - 6, py + PLAYER_HEIGHT - 8);
+            ctx.lineTo(px + PLAYER_WIDTH/2, py + PLAYER_HEIGHT - 2);
+            ctx.lineTo(px + 6, py + PLAYER_HEIGHT - 8);
+            ctx.closePath();
+            ctx.fillStyle = "#7ec8ff";
+            ctx.fill();
+            ctx.fillStyle = "#3d9eff";
+            ctx.beginPath();
+            ctx.rect(px+12, py+14, 8, 12);
+            ctx.fill();
+            ctx.fillStyle = "#ffaa55";
+            ctx.beginPath();
+            ctx.arc(px+PLAYER_WIDTH/2, py+PLAYER_HEIGHT-4, 5, 0, Math.PI*2);
+            ctx.fill();
+            ctx.fillStyle = "#ffffff";
+            ctx.beginPath();
+            ctx.arc(px+PLAYER_WIDTH/2-4, py+8, 3, 0, Math.PI*2);
+            ctx.arc(px+PLAYER_WIDTH/2+4, py+8, 3, 0, Math.PI*2);
+            ctx.fill();
+            
+            ctx.restore();
+            ctx.globalAlpha = 1;
+            
+            // доп двигатели
+            ctx.fillStyle = "#ff7b2c";
+            ctx.beginPath();
+            ctx.moveTo(px+12, py+PLAYER_HEIGHT-2);
+            ctx.lineTo(px+PLAYER_WIDTH/2, py+PLAYER_HEIGHT+5);
+            ctx.lineTo(px+PLAYER_WIDTH-12, py+PLAYER_HEIGHT-2);
+            ctx.fill();
+        }
+        
+        function drawBullets() {
+            for(let b of bullets) {
+                ctx.fillStyle = "#ffff80";
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = "yellow";
+                ctx.fillRect(b.x, b.y, b.w, b.h);
+            }
+            ctx.shadowBlur = 0;
+        }
+        
+        function drawEnemies() {
+            for(let e of enemies) {
+                // метеориты с кратерами
+                ctx.save();
+                ctx.shadowBlur = 8;
+                ctx.shadowColor = "#aa4444";
+                ctx.beginPath();
+                ctx.arc(e.x, e.y, e.radius, 0, Math.PI*2);
+                ctx.fillStyle = "#5a4a3a";
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(e.x-3, e.y-2, e.radius*0.25, 0, Math.PI*2);
+                ctx.fillStyle = "#2f2a20";
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(e.x+4, e.y+2, e.radius*0.2, 0, Math.PI*2);
+                ctx.fill();
+                ctx.fillStyle = "#987654";
+                ctx.beginPath();
+                ctx.arc(e.x, e.y, e.radius-4, 0, Math.PI*2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+        
+        function drawExplosions() {
+            for(let i=0; i<explosions.length; i++) {
+                let exp = explosions[i];
+                let size = 12 + (12 - exp.frames) * 1.2;
+                ctx.beginPath();
+                ctx.arc(exp.x, exp.y, size, 0, Math.PI*2);
+                let alpha = Math.min(1, exp.frames / 6);
+                ctx.fillStyle = `rgba(255, 100, 30, ${alpha*0.9})`;
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(exp.x-2, exp.y-1, size*0.5, 0, Math.PI*2);
+                ctx.fillStyle = `rgba(255, 200, 50, ${alpha})`;
+                ctx.fill();
+                exp.frames--;
+                if(exp.frames <= 0) {
+                    explosions.splice(i,1);
+                    i--;
+                }
+            }
+        }
+        
+        function drawUItext() {
+            if (!gameRunning) {
+                ctx.font = "bold 38monospace";
+                ctx.fillStyle = "#ffccaa";
+                ctx.shadowBlur = 0;
+                ctx.textAlign = "center";
+                ctx.fillText("💀 ИГРА ОКОНЧЕНА 💀", CW/2, CH/2 - 40);
+                ctx.font = "24px monospace";
+                ctx.fillStyle = "#aad4ff";
+                ctx.fillText("Нажмите 'НОВАЯ ИГРА'", CW/2, CH/2 + 40);
+                ctx.textAlign = "left";
+            }
+            // счет прямо на экране ещё
+            ctx.font = "bold 20px 'Courier New'";
+            ctx.fillStyle = "#eef5ff";
+            ctx.shadowBlur = 0;
+            ctx.fillText("⭐ DEFENDER", 20, 40);
+        }
+        
+        function drawHUD_effects() {
+            // индикатор кулдауна (маленькая полоска)
+            if(shootCooldown > 0 && gameRunning) {
+                ctx.fillStyle = "rgba(0,200,255,0.6)";
+                let percent = 1 - (shootCooldown / SHOOT_DELAY_FRAMES);
+                ctx.fillRect(player.x+4, player.y-8, PLAYER_WIDTH-8, 4);
+                ctx.fillStyle = "#00ffff";
+                ctx.fillRect(player.x+4, player.y-8, (PLAYER_WIDTH-8)*percent, 4);
+            }
+        }
+        
+        // главный рендер
+        function render() {
+            ctx.clearRect(0, 0, CW, CH);
+            // глубокий космос
+            ctx.fillStyle = "#030318";
+            ctx.fillRect(0, 0, CW, CH);
+            drawStars();
+            // туманность
+            ctx.fillStyle = "rgba(20,10,50,0.3)";
+            ctx.fillRect(0, 0, CW, CH);
+            drawEnemies();
+            drawBullets();
+            drawPlayer();
+            drawExplosions();
+            drawHUD_effects();
+            drawUItext();
+            // границы области (стиль)
+            ctx.strokeStyle = "#2277aa";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(5, 5, CW-10, CH-10);
+        }
+        
+        // -------- Управление --------
+        function handleMouseMove(e) {
+            if (!gameRunning) return;
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            let mouseX = (e.clientX - rect.left) * scaleX;
+            mouseX = Math.min(Math.max(mouseX, 5), CW - PLAYER_WIDTH - 5);
+            player.x = mouseX;
+        }
+        
+        function handleTouchMove(e) {
+            e.preventDefault();
+            if (!gameRunning) return;
+            const rect = canvas.getBoundingClientRect();
+            const touch = e.touches[0];
+            let touchX = (touch.clientX - rect.left) * (canvas.width / rect.width);
+            touchX = Math.min(Math.max(touchX, 5), CW - PLAYER_WIDTH - 5);
+            player.x = touchX;
+        }
+        
+        function handleShoot(e) {
+            if (!gameRunning) return;
+            if (shootCooldown === 0) {
+                shoot();
+                shootCooldown = SHOOT_DELAY_FRAMES;
+            }
+            e.preventDefault();
+        }
+        
+        // регистрация событий мыши / тач
+        function bindEvents() {
+            canvas.addEventListener('mousemove', handleMouseMove);
+            canvas.addEventListener('click', handleShoot);
+            canvas.addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                handleShoot(e);
+            });
+            canvas.addEventListener('touchmove', handleTouchMove);
+            canvas.addEventListener('touchcancel', (e)=>e.preventDefault());
+            // защита от контекстного меню
+            canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+        }
+        
+        // -------- Анимационный цикл --------
+        function gameLoop() {
+            updateGame();
+            render();
+            animationId = requestAnimationFrame(gameLoop);
+        }
+        
+        // Инициализация и кнопка перезапуска
+        function init() {
+            restartGame();
+            bindEvents();
+            enemySpawnCounter = 10;
+            gameLoop();
+            document.getElementById('restartButton').addEventListener('click', () => {
+                restartGame();
+                gameRunning = true;
+                invincibleFrames = 0;
+                enemies = [];
+                bullets = [];
+                explosions = [];
+                score = 0;
+                lives = 3;
+                updateUI();
+                player.x = CW/2 - PLAYER_WIDTH/2;
+                shootCooldown = 0;
+                enemySpawnCounter = 8;
+            });
+        }
+        
+        // предзагрузка статических звёзд
+        window.starCache = null;
+        init();
+    })();
+</script>
+</body>
+</html>
